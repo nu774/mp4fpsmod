@@ -108,6 +108,7 @@ private:
     {
         return m_sampleTimes[a].cts < m_sampleTimes[b].cts;
     }
+    void ValidateTimeCodes();
     void LoadDTS();
     void LoadCTS();
     void NormalizeFPSRange(FPSRange *begin, const FPSRange *end);

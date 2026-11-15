@@ -291,33 +291,65 @@ std::list<double> fixAudioTimeCodes(Option& opt, mp4v2::impl::MP4File &file, Tra
     for (size_t i = 0; i < vtrackeditor.GetFrameCount() + 1; ++i)
         vctsList.push_back(vtrackeditor.CTS(i));
 
-    int64_t dts_diff = 0;
+    const double a2v = double(vtrackeditor.GetTimeScale()) / aeditor.GetTimeScale();
     const double alpha = 0.2;
+    // Minimum step between output timecodes (in video timescale units),
+    // so that DTS stays strictly increasing after rounding.
+    const double minDelta = 1.0;
+    // If smoothing would put a frame further than this from its target
+    // (i.e. at a timestamp discontinuity), jump to the target instead.
+    const double maxSmoothingError = 0.1 * vtrackeditor.GetTimeScale();
     double timeDelta = 0;
-    for (size_t i = 1; i <= cnt; ++i) {
-        double dts = aeditor.DTS(i);
-        double fixed = opt.audioTimeDelta * i;
-        while (vctsList.size()) {
-            double vcts = vctsList.front();
-            if (vcts * aeditor.GetTimeScale() / vtrackeditor.GetTimeScale() > dts) break;
-            double newvcts = vcts * fixed / dts;
-            if (!fixedVctsList.size()) {
-                fixedVctsList.push_back(newvcts);
-            } else if (timeDelta == 0) {
-                timeDelta = newvcts - fixedVctsList.back();
-                fixedVctsList.push_back(newvcts);
-            } else  {
-                double lastCts = fixedVctsList.back();
-                timeDelta = alpha * (newvcts - lastCts) + (1.0 - alpha) * timeDelta;
-                fixedVctsList.push_back(lastCts + timeDelta);
-            }
-            dts_diff = newvcts - vcts;
-            vctsList.pop_front();
+
+    // Appends a target timecode, smoothed by EMA but never going backwards.
+    // When monotonicity has to be enforced, momentum is dropped so that the
+    // smoothed curve doesn't keep overshooting the target.
+    auto push = [&](double target) {
+        if (!fixedVctsList.size()) {
+            fixedVctsList.push_back(target);
+            return;
         }
-    }
+        double last = fixedVctsList.back();
+        double next;
+        if (timeDelta == 0) {
+            next = target;
+        } else {
+            timeDelta = alpha * (target - last) + (1.0 - alpha) * timeDelta;
+            next = last + timeDelta;
+            if (std::fabs(next - target) > maxSmoothingError)
+                next = target;
+        }
+        if (next < last + minDelta)
+            next = last + minDelta;
+        timeDelta = next - last;
+        fixedVctsList.push_back(next);
+    };
+
+    // Map each video CTS from the original audio timeline onto the fixed one
+    // (sample i starts at audioTimeDelta * i), by piecewise linear
+    // interpolation between audio sample boundaries. This is monotone by
+    // construction, unlike scaling with a single ratio.
+    double offset = 0; // fixed - original, at the end of the audio track
+    size_t i = 1;
     while (vctsList.size()) {
         double vcts = vctsList.front();
-        fixedVctsList.push_back(vcts + dts_diff);
+        double t = vcts / a2v;
+        while (i <= cnt && t > aeditor.DTS(i))
+            ++i;
+        if (i > cnt)
+            break;
+        double d0 = aeditor.DTS(i - 1), d1 = aeditor.DTS(i);
+        double f0 = double(opt.audioTimeDelta) * (i - 1);
+        double mapped = d1 > d0
+            ? f0 + (t - d0) * opt.audioTimeDelta / (d1 - d0)
+            : f0 + opt.audioTimeDelta;
+        push(mapped * a2v);
+        vctsList.pop_front();
+    }
+    if (cnt)
+        offset = (double(opt.audioTimeDelta) * cnt - aeditor.DTS(cnt)) * a2v;
+    while (vctsList.size()) {
+        push(vctsList.front() + offset);
         vctsList.pop_front();
     }
 
@@ -367,8 +399,10 @@ void execute(Option &opt)
             else if (opt.audioTimeDelta > 0) {
                 std::list<double> vctsList = fixAudioTimeCodes(opt, file, editor);
                 opt.timeScale = opt.originalTimeScale;
+                // start from 0, as the other paths do
+                double off = vctsList.size() ? vctsList.front() : 0;
                 for (auto it = vctsList.begin(); it != vctsList.end(); ++it) {
-                    opt.timecodes.push_back(*it);
+                    opt.timecodes.push_back(*it - off);
                 }
                 if (opt.optimizeTimecode)
                     averageTimecode(opt);

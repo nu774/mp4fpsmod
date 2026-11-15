@@ -1,6 +1,8 @@
 #include <vector>
 #include <algorithm>
 #include <functional>
+#include <sstream>
+#include <stdexcept>
 #include "mp4trackx.h"
 
 using mp4v2::impl::MP4File;
@@ -291,8 +293,25 @@ void TrackEditor::AdjustTimeCodes()
     OffsetCTS(m_initialDelay);
 }
 
+void TrackEditor::ValidateTimeCodes()
+{
+    for (size_t i = 1; i < m_sampleTimes.size(); ++i) {
+        uint64_t prev = m_sampleTimes[i - 1].dts, cur = m_sampleTimes[i].dts;
+        if (cur <= prev || cur - prev > 0xffffffffULL) {
+            std::stringstream msg;
+            msg << "Invalid timestamps: DTS of sample " << i
+                << " (" << cur << ") does not follow sample " << i - 1
+                << " (" << prev << ") properly; output not written";
+            throw std::runtime_error(msg.str());
+        }
+    }
+}
+
 void TrackEditor::DoEditTimeCodes()
 {
+    // Check before touching any atom, so that nothing broken is written
+    ValidateTimeCodes();
+
     MP4File &file = m_track->GetFile();
     uint32_t ntracks = file.GetNumberOfTracks();
 
