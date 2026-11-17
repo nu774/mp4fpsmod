@@ -78,7 +78,7 @@ bool convertToExactRanges(Option &opt)
         { 0, 50, 1 },
         { 0, 60000, 1001 }
     };
-    FPSSpec *sp, *spEnd = wellKnown + 5;
+    FPSSpec *sp, *spEnd = wellKnown + sizeof(wellKnown) / sizeof(wellKnown[0]);
     for (sp = wellKnown; sp != spEnd; ++sp)
         sp->delta = static_cast<double>(sp->denom) / sp->num * opt.timeScale;
 
