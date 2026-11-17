@@ -255,5 +255,41 @@ the delay.
 When delay is positive, smaller DTS/CTS are assigned for the beginning of
 movie, so that video plays faster and audio is delayed,
 until it reaches the specified delay time.
-Negative delay is achieved mostly like the positive case, except that 
+Negative delay is achieved mostly like the positive case, except that
 bigger DTS/CTS are used, and video plays slower.
+
+About static audio time delta
+-----------------------------
+
+With a codec of fixed frame length such as AAC (1024 samples per frame),
+time delta of the audio track should be constant.
+However, some files (typically from recorders) have audio timestamps whose
+time delta is not constant, because of jitter on recording and so on.
+
+-A option fixes such files. For example, for AAC::
+
+    mp4fpsmod -A 1024 -o bar.mp4 foo.mp4
+
+The argument is the time delta to be used, in the timescale of the audio
+track (which is usually the sampling rate, therefore 1024 for AAC).
+
+What -A does is:
+
+- Time delta of every sample of the (first) audio track is set to the given
+  value. Therefore, audio timestamps no longer jitter, and duration of the
+  audio track can change a bit.
+- Video timestamps are stretched/shrunk to keep video in sync with audio.
+  Each video timestamp is mapped from the original audio timeline onto the
+  fixed one, by linear interpolation between timestamps of audio samples.
+  Video timestamps after the end of the audio track are just shifted.
+- The mapped video timestamps are smoothed (moving average of frame
+  durations), so that jitter of audio timestamps doesn't turn into jitter of
+  video frame durations. When the smoothed timestamp is too far (more than
+  0.1 second) from the mapped one, as on a discontinuity of the timestamps,
+  it jumps to the mapped one instead.
+
+Video timescale is kept as original, unless -T is given.
+-x can be used together, to convert the resulting video timestamps to a
+well-known frame rate (by averaging, see About timecode optimization).
+
+-A requires an audio track, and is not applied when -t or -r is given.
