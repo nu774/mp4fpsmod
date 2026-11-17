@@ -103,6 +103,9 @@ public:
     uint64_t &CTS(size_t n) { return m_sampleTimes[m_ctsIndex[n]].cts; }
     uint64_t GetMediaDuration() { return CTS(GetFrameCount()) - CTS(0); }
 
+    static uint32_t CalcTimeScale(FPSRange *begin, const FPSRange *end);
+    static uint32_t LimitTimeScale(uint32_t timeScale, double duration);
+
 private:
     bool CompareByCTS(uint32_t a, uint32_t b)
     {
@@ -112,7 +115,6 @@ private:
     void LoadDTS();
     void LoadCTS();
     void NormalizeFPSRange(FPSRange *begin, const FPSRange *end);
-    uint32_t CalcTimeScale(FPSRange *begin, const FPSRange *end);
     uint64_t CalcSampleTimes(
             const FPSRange *begin, const FPSRange *end, uint32_t timeScale);
     template <typename TimeCode>

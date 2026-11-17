@@ -15,8 +15,6 @@ using mp4v2::impl::MP4LanguageCodeProperty;
 
 int gcd(int a, int b) { return !b ? a : gcd(b, a % b); }
 
-int lcm(int a, int b) { return b * (a / gcd(a, b)); }
-
 double fps2tsdelta(int num, int denom, int timeScale)
 {
     return static_cast<double>(timeScale) / num * denom;
@@ -78,14 +76,30 @@ void TrackEditor::SetFPS(FPSRange *fpsRanges, size_t numRanges, int timeScale)
         scale = timeScale;
     uint64_t duration =
         CalcSampleTimes(fpsRanges, fpsRanges + numRanges, scale);
-    if (duration > 0x7fffffff && timeScale == 0) {
-        double t = static_cast<double>(scale) * 0x7fffffff / duration;
-        for (scale = 100; scale < t; scale *= 10)
-            ;
-        scale /= 10;
-        duration = CalcSampleTimes(fpsRanges, fpsRanges + numRanges, scale);
+    if (timeScale == 0) {
+        uint32_t limited =
+            LimitTimeScale(scale, static_cast<double>(duration) / scale);
+        if (limited != scale) {
+            scale = limited;
+            CalcSampleTimes(fpsRanges, fpsRanges + numRanges, scale);
+        }
     }
     m_timeScale = scale;
+}
+
+/*
+ * If duration (in seconds) doesn't fit in 31 bits with timeScale,
+ * returns the largest power of 10 that fits instead.
+ */
+uint32_t TrackEditor::LimitTimeScale(uint32_t timeScale, double duration)
+{
+    if (duration * timeScale <= 0x7fffffff)
+        return timeScale;
+    double t = 0x7fffffff / duration;
+    uint32_t scale;
+    for (scale = 100; scale < t; scale *= 10)
+        ;
+    return scale / 10;
 }
 
 void
@@ -158,28 +172,32 @@ void TrackEditor::NormalizeFPSRange(FPSRange *begin, const FPSRange *end)
                 "Total number of frames differs from the movie");
 }
 
+/*
+ * Smallest timescale where every frame duration is an integer, i.e. LCM of
+ * the numerators. Multiplied by 10 while it is smaller than 10000, to leave
+ * room for later adjustments such as DTS compression.
+ */
 uint32_t TrackEditor::CalcTimeScale(FPSRange *begin, const FPSRange *end)
 {
-    int timeScale = 1;
-    bool exact = true;
-    int min_denom = INT_MAX;
+    uint64_t timeScale = 1;
     FPSRange *fp;
     for (fp = begin; fp != end; ++fp) {
         int g = gcd(fp->fps_num, fp->fps_denom);
         fp->fps_num /= g;
         fp->fps_denom /= g;
-        if (fp->fps_denom < min_denom)
-            min_denom = fp->fps_denom;
-        timeScale = lcm(fp->fps_num, timeScale);
-        if (timeScale == 0 || timeScale % fp->fps_num) {
-            // LCM overflowed
-            exact = false;
-            break;
+        uint64_t a = timeScale, b = fp->fps_num;
+        while (b) {
+            uint64_t r = a % b;
+            a = b;
+            b = r;
         }
+        timeScale = timeScale / a * fp->fps_num;
+        if (timeScale > 0x7fffffff)
+            return 1000; // no exact one, pick default value
     }
-    if (!exact) timeScale = 1000; // pick default value
-    else if (min_denom < 100) timeScale *= 100.0 / min_denom;
-    return timeScale;
+    while (timeScale < 10000)
+        timeScale *= 10;
+    return static_cast<uint32_t>(timeScale);
 }
 
 uint64_t TrackEditor::CalcSampleTimes(

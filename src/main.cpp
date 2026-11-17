@@ -589,29 +589,19 @@ bool optimizeTimecode(Option &opt, TrackEditor &editor)
     else if (opt.requestedTimeScale < 0)
         timeScale = opt.originalTimeScale;
     else {
-        struct GCD {
-            static uint64_t of(uint64_t a, uint64_t b) {
-                return b ? of(b, a % b) : a;
-            }
-        };
-        // LCM of numerators; at most 360000 for wellKnownRates
-        uint64_t l = 1;
+        std::vector<FPSRange> used;
         for (size_t i = 0; i < segs.size(); ++i) {
             if (segs[i].rate < 0) continue;
             const WellKnownRate &r = wellKnownRates[segs[i].rate];
-            uint64_t num = r.num / GCD::of(r.num, r.denom);
-            l = l / GCD::of(l, num) * num;
+            FPSRange range = { 0, r.num, r.denom };
+            used.push_back(range);
         }
-        while (l < 10000)
-            l *= 10;
-        timeScale = static_cast<uint32_t>(l);
+        timeScale = TrackEditor::CalcTimeScale(&used[0],
+                                               &used[0] + used.size());
+        timeScale = TrackEditor::LimitTimeScale(timeScale,
+                (tc[n - 1] - tc[0]) / opt.timeScale);
     }
     double scale = static_cast<double>(timeScale) / opt.timeScale;
-    if ((tc[n - 1] - tc[0]) * scale > 0x7fffffff) {
-        std::fprintf(stderr, "Timescale %u is too large for the duration\n",
-                     timeScale);
-        return false;
-    }
 
     std::vector<int64_t> lo, hi, out(n);
     std::vector<bool> filled(n, false);
