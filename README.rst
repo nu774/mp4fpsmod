@@ -48,6 +48,7 @@ Usage
 
 ::
   -o <file>             Specify MP4 output filename.
+  -i, --inplace         Edit in-place instead of creating a new file.
   -p, --print <file>    Output current timecodes into timecode-v2 format.
   -t, --tcfile <file>   Edit timecodes with timecode-v2 file.
   -x, --optimize        Optimize timecode
@@ -62,6 +63,12 @@ Usage
                         For example, 25 or 30000/1001.
   -c, --compress-dts    Enable DTS compression.
   -d, --delay <n>       Delay audio by n millisecond.
+  -T, --timescale <keep|n>
+                        keep: Keep original timescale.
+                        n: Set timescale of videotrack to n.
+  -A, --static-audio-timedelta <n>
+                        Make timedelta of audio track static.
+                        Also modify video timestamps to keep them in sync
 
 In any cases, the original mp4 is kept as it is (not touched).
 -o is required except when you specify -p.
@@ -100,16 +107,70 @@ Consider timecode file like this::
   200
     :
 
-This is the example of timecodes for 30000/1001 fps movie.  
-In this case, each timeDelta of entries are 33, 34, 33, 33, 34, 33... 
+This is the example of timecodes for 30000/1001 fps movie.
+Since timecode_v2 is in milliseconds, the real timestamps (0, 33.367, 66.733,
+100.1, ...) are rounded, and each time delta is 33 or 34.
 
-When -x option is given, and when timecodes are integer values, mp4fpsmod tries to divide timecodes into groups, whose entries have time delta very close to each other.
-Then, average each group's time delta into one floating point value.
+mp4fpsmod regards each entry as "the real timestamp lies within the rounding
+error of this value". The precision is taken from the number of fractional
+digits of each entry: integer values are within +-0.5ms, and a value like
+33.37 is within +-0.005ms.
 
-mp4fpsmod also tries to do further optimization when -x option specified.
-If every timeDelta of frames looks like close enough to one of the well known NTSC or PAL rate, mp4fpsmod takes the latter, and do the exact math, instead of floating point calcuration.
+Without -x and -T, literal values in the timecode_v2 file are used, with
+timescale 1000.
 
-You can control these behaviors by -x option. Without -x, literal values in the timecodes_v2 file will be used.
+Timescale finer than the timecodes (-T)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When -T requests a timescale finer than the precision of the timecodes
+(e.g. -T 30000 for integer milliseconds), the timecodes are not just
+multiplied. mp4fpsmod picks timestamps within the rounding error of each
+entry, as evenly spaced as possible: timecodes are divided into segments,
+each of which lies on a straight line, and frame durations are integers
+whenever possible.
+
+For the example above, "-T 30000" gives exactly 1001 for every frame
+duration, while the timecodes multiplied by 30 would give 990 or 1020.
+
+Timecode optimization (-x)
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With -x, mp4fpsmod tries to find the following well-known frame rates in the
+timecodes: 24000/1001, 30000/1001, 60000/1001, 25, 50, 24, 30, 60 and
+18000/1001.
+
+A range of frames is regarded as one of these rates when timestamps
+advancing exactly at the rate stay within the rounding error of every entry
+in the range. Changes of the rate (VFR) are also detected, so that each
+range starts exactly where the previous one ends.
+Detected ranges are printed, like this::
+
+  Detected frame rates
+  300 frames: fps 30000/1001
+  600 frames: fps 24000/1001
+  1200 frames: fps 30000/1001
+
+Then,
+
+- If the whole movie is covered by these ranges, the result is the same as
+  specifying them with -r (in the case above,
+  "-r 300:30000/1001 -r 600:24000/1001 -r 0:30000/1001").
+- If only some ranges are found, they get exact timestamps, and the rest
+  ("unknown" frames) are interpolated in the same way as -T.
+  Timescale is chosen so that every detected rate has an integer frame
+  duration, unless -T is given.
+- If nothing is found, the result is the same as without -x.
+
+In any case, every timestamp stays within the rounding error of the
+corresponding entry.
+
+Without -t, -x is applied to the timecodes of the input movie itself, whose
+precision is one unit of its timescale.
+
+When the precision of the timecodes is unknown (values in exponent notation,
+or timecodes adjusted by -A), the time deltas are grouped and averaged
+instead, and each group is converted to a well-known rate when its average
+is close enough to it.
 
 About DTS Compression
 ---------------------
