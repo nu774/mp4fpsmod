@@ -292,4 +292,4 @@ Video timescale is kept as original, unless -T is given.
 -x can be used together, to convert the resulting video timestamps to a
 well-known frame rate (by averaging, see About timecode optimization).
 
--A requires an audio track, and is not applied when -t or -r is given.
+-A requires an audio track, and can't be used with -t or -r.

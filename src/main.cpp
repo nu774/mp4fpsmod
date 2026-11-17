@@ -1035,6 +1035,11 @@ int main1(int argc, char **argv)
             fprintf(stderr, "-t and -r are exclusive\n");
             return 1;
         }
+        if (!option.printOnly && option.audioTimeDelta > 0 &&
+            (option.timecodeFile || option.ranges.size())) {
+            fprintf(stderr, "-A can't be used with -t or -r\n");
+            return 1;
+        }
         option.src = argv[0];
         execute(option);
         return 0;
