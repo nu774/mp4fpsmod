@@ -132,6 +132,10 @@ whenever possible.
 For the example above, "-T 30000" gives exactly 1001 for every frame
 duration, while the timecodes multiplied by 30 would give 990 or 1020.
 
+A constant offset of the whole timecodes, such as truncated (instead of
+rounded) values, is also absorbed (by -x too), keeping the first timestamp
+as is.
+
 Timecode optimization (-x)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

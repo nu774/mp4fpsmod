@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
 #include <cmath>
@@ -245,14 +246,65 @@ static void timecodeBounds(const Option &opt, double scale,
 }
 
 /*
+ * The last point a straight line from (first, v) can reach, passing
+ * within [lo, hi] of every point.
+ */
+static size_t lineReach(const std::vector<int64_t> &lo,
+                        const std::vector<int64_t> &hi,
+                        size_t first, size_t last, int64_t v)
+{
+    double bmin = 1.0, bmax = HUGE_VAL;
+    for (size_t k = first + 1; k <= last; ++k) {
+        double d = static_cast<double>(k - first);
+        double nmin = std::max(bmin, (lo[k] - v) / d);
+        double nmax = std::min(bmax, (hi[k] - v) / d);
+        if (nmin > nmax)
+            return k - 1;
+        bmin = nmin;
+        bmax = nmax;
+    }
+    return last;
+}
+
+/*
  * Given out[first], fill out[first+1 .. last] with values within
  * [lo, hi], lying on as few straight lines as possible.
  * Returns the number of lines.
+ *
+ * With freeStart, out[first] itself may be moved within its bounds, to
+ * where the first line reaches farthest. This absorbs a constant offset
+ * of the source, such as truncated (instead of rounded) timecodes.
  */
 static size_t fitLines(const std::vector<int64_t> &lo,
                        const std::vector<int64_t> &hi,
-                       std::vector<int64_t> &out, size_t first, size_t last)
+                       std::vector<int64_t> &out, size_t first, size_t last,
+                       bool freeStart = false)
 {
+    if (freeStart && last > first) {
+        const int64_t maxCandidates = 64;
+        int64_t step = std::max<int64_t>(
+            1, (hi[first] - lo[first]) / maxCandidates);
+        // take the middle of the start values reaching farthest; one near
+        // the edge leaves little room for the slope (frame duration)
+        size_t bestReach = 0;
+        int64_t bestLo = out[first], bestHi = out[first];
+        for (int64_t v = lo[first]; v <= hi[first]; v += step) {
+            size_t reach = lineReach(lo, hi, first, last, v);
+            if (reach > bestReach) {
+                bestReach = reach;
+                bestLo = bestHi = v;
+            } else if (reach == bestReach) {
+                bestHi = v;
+            }
+        }
+        int64_t mid = bestLo + (bestHi - bestLo) / 2;
+        if (lineReach(lo, hi, first, last, out[first]) == bestReach)
+            ; // no need to move
+        else if (lineReach(lo, hi, first, last, mid) == bestReach)
+            out[first] = mid;
+        else
+            out[first] = bestLo;
+    }
     size_t start = first, segments = 0;
     double bmin = 0, bmax = 0;
 
@@ -332,12 +384,16 @@ void interpolateTimecode(Option &opt, double scale)
         lo[i] = static_cast<int64_t>(std::ceil(tc[i] - h - 1e-4));
         hi[i] = static_cast<int64_t>(std::floor(tc[i] + h + 1e-4));
     }
-    out[0] = std::min(std::max(static_cast<int64_t>(std::floor(tc[0] + 0.5)),
-                               lo[0]), hi[0]);
-    size_t segments = fitLines(lo, hi, out, 0, n - 1);
+    int64_t first = static_cast<int64_t>(std::floor(tc[0] + 0.5));
+    out[0] = std::min(std::max(first, lo[0]), hi[0]);
+    size_t segments = fitLines(lo, hi, out, 0, n - 1, true);
 
+    // Keep the first timestamp as is. The start may have been moved, but
+    // stts can't express DTS of the first sample (always 0), and the
+    // offset would go into the first frame duration.
+    int64_t off = out[0] - first;
     for (size_t i = 0; i < n; ++i)
-        tc[i] = static_cast<double>(out[i]);
+        tc[i] = static_cast<double>(out[i] - off);
     std::fprintf(stderr, "Interpolated timecodes: %d segment%s\n",
                  int(segments), segments == 1 ? "" : "s");
 }
@@ -629,10 +685,10 @@ bool optimizeTimecode(Option &opt, TrackEditor &editor)
         }
         value += delta * static_cast<double>(seg.end - seg.begin);
     }
+    int64_t first = static_cast<int64_t>(std::floor(tc[0] * scale + 0.5));
+    bool freeStart = !filled[0];
     if (!filled[0]) {
-        out[0] = std::min(std::max(
-            static_cast<int64_t>(std::floor(tc[0] * scale + 0.5)),
-            lo[0]), hi[0]);
+        out[0] = std::min(std::max(first, lo[0]), hi[0]);
         filled[0] = true;
     }
     for (size_t j = 1; j < n; ++j) {
@@ -640,14 +696,16 @@ bool optimizeTimecode(Option &opt, TrackEditor &editor)
         size_t k = j;
         while (k < n && !filled[k])
             ++k;
-        fitLines(lo, hi, out, j - 1, k - 1);
+        fitLines(lo, hi, out, j - 1, k - 1, freeStart && j == 1);
         j = k;
     }
     for (size_t j = 1; j < n; ++j)
         out[j] = std::max(out[j], out[j - 1] + 1);
 
+    // keep the first timestamp as is (see interpolateTimecode())
+    int64_t off = out[0] - first;
     for (size_t j = 0; j < n; ++j)
-        tc[j] = static_cast<double>(out[j]);
+        tc[j] = static_cast<double>(out[j] - off);
     opt.timeScale = timeScale;
     std::fprintf(stderr, "Using timescale %u\n", timeScale);
     editor.SetTimeCodes(&tc[0], n, timeScale);
