@@ -32,13 +32,12 @@ struct Option {
     int audioDelay;
     int audioTimeDelta;
     /*
-     * Quantization step of timecodes[] (in units of timeScale), i.e. the
-     * precision the source timecodes were rounded to. 0 means unknown or
-     * not quantized (no interpolation is done).
+     * Quantization step of each entry of timecodes[] (in units of
+     * timeScale), i.e. the precision the source timecodes were rounded to.
+     * The true timestamp lies within +-resolutions[i]/2 of timecodes[i].
+     * Empty means unknown or not quantized.
      */
-    double timecodeResolution;
-    /* the last entry of timecodes[] was extrapolated, not read from file */
-    bool lastExtrapolated;
+    std::vector<double> resolutions;
     std::vector<FPSRange> ranges;
     std::vector<double> timecodes;
     std::vector<std::pair<size_t, double> > averages;
@@ -56,8 +55,6 @@ struct Option {
         timeScale = 1000;
         audioDelay = 0;
         audioTimeDelta = 0;
-        timecodeResolution = 0;
-        lastExtrapolated = false;
     }
     bool modified() {
         return compressDTS || audioDelay || ranges.size()
@@ -65,38 +62,50 @@ struct Option {
     }
 };
 
+struct WellKnownRate {
+    int num, denom;
+};
+
+/* in order of preference, when more than one of them fits */
+const WellKnownRate wellKnownRates[] = {
+    { 24000, 1001 },
+    { 30000, 1001 },
+    { 60000, 1001 },
+    { 25, 1 },
+    { 50, 1 },
+    { 24, 1 },
+    { 30, 1 },
+    { 60, 1 },
+    { 18000, 1001 }
+};
+const int numWellKnownRates =
+    sizeof(wellKnownRates) / sizeof(wellKnownRates[0]);
+
+/*
+ * used by -x when timecodes are not quantized (precision unknown):
+ * match averaged time deltas against well-known rates
+ */
 bool convertToExactRanges(Option &opt)
 {
-    struct FPSSpec {
-        double delta;
-        int num, denom;
-    } wellKnown[] = {
-        { 0, 18000, 1001 },
-        { 0, 24000, 1001 },
-        { 0, 25, 1 },
-        { 0, 30000, 1001 },
-        { 0, 50, 1 },
-        { 0, 60000, 1001 }
-    };
-    FPSSpec *sp, *spEnd = wellKnown + sizeof(wellKnown) / sizeof(wellKnown[0]);
-    for (sp = wellKnown; sp != spEnd; ++sp)
-        sp->delta = static_cast<double>(sp->denom) / sp->num * opt.timeScale;
-
     std::vector<FPSRange> ranges;
     std::vector<std::pair<size_t, double> >::const_iterator dp;
     for (dp = opt.averages.begin(); dp != opt.averages.end(); ++dp) {
         double delta = dp->second;
         double bound = std::max(1.0 / dp->first, 0.00048828125);
-        for (sp = wellKnown; sp != spEnd; ++sp) {
+        int i;
+        for (i = 0; i < numWellKnownRates; ++i) {
+            const WellKnownRate &r = wellKnownRates[i];
             /* test if it's close enough to one of the well known rate. */
-            double diff = std::abs(delta - sp->delta);
+            double diff = std::abs(delta - static_cast<double>(r.denom)
+                                           / r.num * opt.timeScale);
             if (diff < bound) {
-                FPSRange range = { static_cast<uint32_t>(dp->first), sp->num, sp->denom };
+                FPSRange range = { static_cast<uint32_t>(dp->first),
+                                   r.num, r.denom };
                 ranges.push_back(range);
                 break;
             }
         }
-        if (sp == spEnd)
+        if (i == numWellKnownRates)
             return false;
     }
     std::fprintf(stderr, "Converted to exact fps ranges\n");
@@ -172,7 +181,7 @@ void averageTimecode(Option &opt)
             tc.push_back(tc.back() + opt.averages[i].second);
     }
     // averaged values are no longer quantized
-    opt.timecodeResolution = 0;
+    opt.resolutions.clear();
 }
 
 /*
@@ -215,25 +224,36 @@ static bool simplestFraction(double lo, double hi, int64_t &p, int64_t &q,
  * duration) is an integer if possible, otherwise the simplest fraction.
  * Every result stays within the bounds of the corresponding input.
  */
-void interpolateTimecode(Option &opt, double halfWidth)
+/*
+ * Integer bounds of each timecode in a new timescale, which is scale times
+ * the current one. Bounds are at least +-0.5 tick wide, so that they always
+ * contain an integer.
+ */
+static void timecodeBounds(const Option &opt, double scale,
+                           std::vector<int64_t> &lo, std::vector<int64_t> &hi)
 {
-    std::vector<double> &tc = opt.timecodes;
-    size_t n = tc.size();
-    if (n < 2) return;
-
     const double eps = 1e-4;
-    std::vector<int64_t> lo(n), hi(n), out(n);
+    size_t n = opt.timecodes.size();
+    lo.resize(n);
+    hi.resize(n);
     for (size_t i = 0; i < n; ++i) {
-        // extrapolated entry carries error of two more source timecodes
-        double h = (opt.lastExtrapolated && i == n - 1)
-                 ? halfWidth * 3 : halfWidth;
-        lo[i] = static_cast<int64_t>(std::ceil(tc[i] - h - eps));
-        hi[i] = static_cast<int64_t>(std::floor(tc[i] + h + eps));
+        double v = opt.timecodes[i] * scale;
+        double h = std::max(opt.resolutions[i] * scale / 2, 0.5);
+        lo[i] = static_cast<int64_t>(std::ceil(v - h - eps));
+        hi[i] = static_cast<int64_t>(std::floor(v + h + eps));
     }
-    out[0] = std::min(std::max(static_cast<int64_t>(std::floor(tc[0] + 0.5)),
-                               lo[0]), hi[0]);
+}
 
-    size_t start = 0, segments = 0;
+/*
+ * Given out[first], fill out[first+1 .. last] with values within
+ * [lo, hi], lying on as few straight lines as possible.
+ * Returns the number of lines.
+ */
+static size_t fitLines(const std::vector<int64_t> &lo,
+                       const std::vector<int64_t> &hi,
+                       std::vector<int64_t> &out, size_t first, size_t last)
+{
+    size_t start = first, segments = 0;
     double bmin = 0, bmax = 0;
 
     // fill out[start+1 .. end] from out[start] with slope in [bmin, bmax]
@@ -261,7 +281,7 @@ void interpolateTimecode(Option &opt, double halfWidth)
         ++segments;
     };
 
-    for (size_t k = 1; k < n; ++k) {
+    for (size_t k = first + 1; k <= last; ++k) {
         if (k == start + 1) {
             bmin = std::max(1.0, double(lo[k] - out[start]));
             bmax = double(hi[k] - out[start]);
@@ -281,7 +301,40 @@ void interpolateTimecode(Option &opt, double halfWidth)
             bmax = nmax;
         }
     }
-    flush(n - 1);
+    flush(last);
+    return segments;
+}
+
+/*
+ * Timecodes have been rescaled to a timescale finer than their original
+ * precision (e.g. integer milliseconds rescaled to 30000). Each entry only
+ * says that the true timestamp lies within its rounding error, so pick
+ * integer timestamps within those bounds that are as evenly spaced as
+ * possible.
+ *
+ * The sequence is divided greedily into segments. In each segment,
+ * timestamps lie on a straight line from the segment's first point, and the
+ * segment is extended as long as such a line exists. The slope (frame
+ * duration) is an integer if possible, otherwise the simplest fraction.
+ * Every result stays within the bounds of the corresponding input.
+ *
+ * timecodes[] are already multiplied by scale, resolutions[] are not.
+ */
+void interpolateTimecode(Option &opt, double scale)
+{
+    std::vector<double> &tc = opt.timecodes;
+    size_t n = tc.size();
+    if (n < 2) return;
+
+    std::vector<int64_t> lo(n), hi(n), out(n);
+    for (size_t i = 0; i < n; ++i) {
+        double h = std::max(opt.resolutions[i] * scale / 2, 0.5);
+        lo[i] = static_cast<int64_t>(std::ceil(tc[i] - h - 1e-4));
+        hi[i] = static_cast<int64_t>(std::floor(tc[i] + h + 1e-4));
+    }
+    out[0] = std::min(std::max(static_cast<int64_t>(std::floor(tc[0] + 0.5)),
+                               lo[0]), hi[0]);
+    size_t segments = fitLines(lo, hi, out, 0, n - 1);
 
     for (size_t i = 0; i < n; ++i)
         tc[i] = static_cast<double>(out[i]);
@@ -318,16 +371,302 @@ void rescaleTimecode(Option &opt)
        opt.timecodes[i] *= scale;
     opt.timeScale *= scale;
 
-    // source precision is coarser than one tick of the new timescale
-    double halfWidth = opt.timecodeResolution * scale / 2;
-    if (halfWidth > 0.5 + 1e-9)
-        interpolateTimecode(opt, halfWidth);
+    // source precision is coarser than one tick of the new timescale.
+    // the last entry is excluded, as it may be extrapolated
+    if (opt.resolutions.size() > 1 &&
+        *std::max_element(opt.resolutions.begin(), opt.resolutions.end() - 1)
+            * scale > 1.0 + 1e-9)
+        interpolateTimecode(opt, scale);
+}
+
+/*
+ * Timecode optimization (-x) for quantized timecodes.
+ *
+ * Divide timecodes into segments of well-known frame rates. A segment of
+ * rate D from point s is a straight line v + D * (j - s) passing within
+ * the rounding error of every point j in it. The start value v is not
+ * fixed, but kept as an interval narrowed by each point.
+ *
+ * Consecutive segments form a "chain" when the next one starts exactly
+ * where the previous one ends, as rate changes in a real VFR movie do.
+ * The boundary is searched by looking back a few points, since the
+ * previous segment may extend a little past the real boundary within the
+ * error. Points no well-known rate fits are left unmatched.
+ */
+class ExactRateFinder {
+public:
+    struct Segment {
+        size_t begin, end; // timecode index; covers frames [begin, end)
+        int rate;          // index to wellKnownRates, or -1 if unmatched
+        size_t chain;
+    };
+    std::vector<Segment> segments;
+    // possible start value of each chain (in the source timescale)
+    std::vector<std::pair<double, double> > chains;
+
+    explicit ExactRateFinder(const Option &opt)
+        : m_tc(opt.timecodes), m_err(opt.timecodes.size()),
+          m_delta(numWellKnownRates)
+    {
+        for (size_t i = 0; i < m_tc.size(); ++i)
+            m_err[i] = opt.resolutions[i] / 2 + std::fabs(m_tc[i]) * 1e-13;
+        for (int i = 0; i < numWellKnownRates; ++i)
+            m_delta[i] = static_cast<double>(opt.timeScale)
+                       * wellKnownRates[i].denom / wellKnownRates[i].num;
+    }
+    void run();
+private:
+    enum { MIN_FREE_LENGTH = 4, LOOKBACK = 4 };
+    const std::vector<double> &m_tc;
+    std::vector<double> m_err, m_delta;
+
+    // extend rate from point s (value within [lo, hi]) up to limit.
+    // returns the last point reached, with [lo, hi] narrowed accordingly.
+    size_t fit(size_t s, size_t limit, int rate, double &lo, double &hi) const
+    {
+        size_t e = s;
+        double delta = m_delta[rate];
+        for (size_t j = s + 1; j <= limit; ++j) {
+            double off = delta * static_cast<double>(j - s);
+            double nlo = std::max(lo, m_tc[j] - m_err[j] - off);
+            double nhi = std::min(hi, m_tc[j] + m_err[j] - off);
+            if (nlo > nhi)
+                break;
+            lo = nlo;
+            hi = nhi;
+            e = j;
+        }
+        return e;
+    }
+    // the rate reaching farthest from point s, or -1 if none
+    int bestFit(size_t s, double lo, double hi, size_t &reach) const
+    {
+        int best = -1;
+        reach = s;
+        for (int i = 0; i < numWellKnownRates; ++i) {
+            double l = lo, h = hi;
+            size_t e = fit(s, m_tc.size() - 1, i, l, h);
+            if (e > reach) {
+                reach = e;
+                best = i;
+            }
+        }
+        return best;
+    }
+};
+
+void ExactRateFinder::run()
+{
+    size_t n = m_tc.size();
+    size_t s = 0;
+    bool anchored = false; // continuing the current chain
+    // start value of the current chain is within [clo, chi],
+    // value at s is that plus shift
+    double clo = 0, chi = 0, shift = 0;
+
+    while (s + 1 < n) {
+        if (!anchored) {
+            clo = m_tc[s] - m_err[s];
+            chi = m_tc[s] + m_err[s];
+            shift = 0;
+        }
+        size_t reach;
+        int rate = bestFit(s, clo + shift, chi + shift, reach);
+        if (rate < 0 ||
+            (!anchored && reach - s < MIN_FREE_LENGTH && reach + 1 < n))
+        {
+            if (anchored) {
+                // can't happen, since the lookback below found a rate
+                anchored = false;
+                continue;
+            }
+            // nothing fits here, leave frame s unmatched
+            if (segments.size() && segments.back().rate < 0)
+                segments.back().end = s + 1;
+            else {
+                Segment seg = { s, s + 1, -1, 0 };
+                segments.push_back(seg);
+            }
+            ++s;
+            continue;
+        }
+        if (!anchored)
+            chains.push_back(std::make_pair(clo, chi));
+
+        // find where the next rate starts
+        size_t end = reach, bestReach = reach;
+        bool next = false;
+        if (reach + 1 < n) {
+            for (size_t sp = reach; sp > s && sp + LOOKBACK >= reach; --sp) {
+                double lo = clo + shift, hi = chi + shift;
+                fit(s, sp, rate, lo, hi);
+                double off = m_delta[rate] * static_cast<double>(sp - s);
+                size_t r;
+                if (bestFit(sp, lo + off, hi + off, r) >= 0 && r > bestReach) {
+                    bestReach = r;
+                    end = sp;
+                    next = true;
+                }
+            }
+        }
+        double lo = clo + shift, hi = chi + shift;
+        fit(s, end, rate, lo, hi);
+        clo = lo - shift;
+        chi = hi - shift;
+        chains.back() = std::make_pair(clo, chi);
+
+        if (anchored && segments.size() && segments.back().rate == rate &&
+            segments.back().chain == chains.size() - 1)
+            segments.back().end = end;
+        else {
+            Segment seg = { s, end, rate, chains.size() - 1 };
+            segments.push_back(seg);
+        }
+        shift += m_delta[rate] * static_cast<double>(end - s);
+        s = end;
+        anchored = next;
+    }
+}
+
+bool optimizeTimecode(Option &opt, TrackEditor &editor)
+{
+    if (opt.resolutions.empty()) {
+        // precision is unknown, average time deltas instead
+        averageTimecode(opt);
+        if (!convertToExactRanges(opt))
+            return false;
+        editor.SetFPS(&opt.ranges[0], opt.ranges.size(),
+                      opt.requestedTimeScale);
+        return true;
+    }
+    std::vector<double> &tc = opt.timecodes;
+    size_t n = tc.size();
+    if (n < 2)
+        return false;
+
+    ExactRateFinder finder(opt);
+    finder.run();
+    const std::vector<ExactRateFinder::Segment> &segs = finder.segments;
+
+    size_t matched = 0;
+    std::fprintf(stderr, "Detected frame rates\n");
+    for (size_t i = 0; i < segs.size(); ++i) {
+        int frames = int(segs[i].end - segs[i].begin);
+        if (segs[i].rate < 0) {
+            std::fprintf(stderr, "%d frames: unknown\n", frames);
+            continue;
+        }
+        const WellKnownRate &r = wellKnownRates[segs[i].rate];
+        std::fprintf(stderr, "%d frames: fps %d/%d\n", frames, r.num, r.denom);
+        matched += frames;
+    }
+    if (!matched) {
+        std::fprintf(stderr, "No well-known frame rate found\n");
+        return false;
+    }
+    if (matched == n - 1 && finder.chains.size() == 1) {
+        // exactly representable by fps ranges
+        std::vector<FPSRange> ranges;
+        for (size_t i = 0; i < segs.size(); ++i) {
+            const WellKnownRate &r = wellKnownRates[segs[i].rate];
+            FPSRange range = { static_cast<uint32_t>(segs[i].end - segs[i].begin),
+                               r.num, r.denom };
+            ranges.push_back(range);
+        }
+        opt.ranges.swap(ranges);
+        editor.SetFPS(&opt.ranges[0], opt.ranges.size(),
+                      opt.requestedTimeScale);
+        return true;
+    }
+
+    /*
+     * Partially matched. Choose a timescale where every matched rate has
+     * an integer frame duration, and fill the rest by interpolation.
+     */
+    uint32_t timeScale;
+    if (opt.requestedTimeScale > 0)
+        timeScale = opt.requestedTimeScale;
+    else if (opt.requestedTimeScale < 0)
+        timeScale = opt.originalTimeScale;
+    else {
+        struct GCD {
+            static uint64_t of(uint64_t a, uint64_t b) {
+                return b ? of(b, a % b) : a;
+            }
+        };
+        // LCM of numerators; at most 360000 for wellKnownRates
+        uint64_t l = 1;
+        for (size_t i = 0; i < segs.size(); ++i) {
+            if (segs[i].rate < 0) continue;
+            const WellKnownRate &r = wellKnownRates[segs[i].rate];
+            uint64_t num = r.num / GCD::of(r.num, r.denom);
+            l = l / GCD::of(l, num) * num;
+        }
+        while (l < 10000)
+            l *= 10;
+        timeScale = static_cast<uint32_t>(l);
+    }
+    double scale = static_cast<double>(timeScale) / opt.timeScale;
+    if ((tc[n - 1] - tc[0]) * scale > 0x7fffffff) {
+        std::fprintf(stderr, "Timescale %u is too large for the duration\n",
+                     timeScale);
+        return false;
+    }
+
+    std::vector<int64_t> lo, hi, out(n);
+    std::vector<bool> filled(n, false);
+    timecodeBounds(opt, scale, lo, hi);
+
+    size_t chain = static_cast<size_t>(-1);
+    double value = 0;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const ExactRateFinder::Segment &seg = segs[i];
+        if (seg.rate < 0) continue;
+        if (seg.chain != chain) {
+            // start value nearest to the timecode itself
+            chain = seg.chain;
+            const std::pair<double, double> &c = finder.chains[chain];
+            value = std::min(std::max(tc[seg.begin], c.first), c.second)
+                  * scale;
+        }
+        const WellKnownRate &r = wellKnownRates[seg.rate];
+        double delta = static_cast<double>(timeScale) * r.denom / r.num;
+        for (size_t j = seg.begin; j <= seg.end; ++j) {
+            if (filled[j]) continue;
+            out[j] = static_cast<int64_t>(std::floor(
+                value + delta * static_cast<double>(j - seg.begin) + 0.5));
+            filled[j] = true;
+        }
+        value += delta * static_cast<double>(seg.end - seg.begin);
+    }
+    if (!filled[0]) {
+        out[0] = std::min(std::max(
+            static_cast<int64_t>(std::floor(tc[0] * scale + 0.5)),
+            lo[0]), hi[0]);
+        filled[0] = true;
+    }
+    for (size_t j = 1; j < n; ++j) {
+        if (filled[j]) continue;
+        size_t k = j;
+        while (k < n && !filled[k])
+            ++k;
+        fitLines(lo, hi, out, j - 1, k - 1);
+        j = k;
+    }
+    for (size_t j = 1; j < n; ++j)
+        out[j] = std::max(out[j], out[j - 1] + 1);
+
+    for (size_t j = 0; j < n; ++j)
+        tc[j] = static_cast<double>(out[j]);
+    opt.timeScale = timeScale;
+    std::fprintf(stderr, "Using timescale %u\n", timeScale);
+    editor.SetTimeCodes(&tc[0], n, timeScale);
+    return true;
 }
 
 void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
 {
     std::string line;
-    int maxDigits = 0;
     bool exponent = false;
     size_t nline = 0;
     while (opt.timecodes.size() < count && std::getline(is, line)) {
@@ -336,15 +675,15 @@ void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
             continue;
         double stamp;
         if (std::sscanf(line.c_str(), "%lf", &stamp) == 1) {
-            // count fractional digits to know the precision of the file
             if (std::strpbrk(line.c_str(), "eE"))
                 exponent = true;
+            // count fractional digits to know the precision of the entry.
+            // timecode v2 is in milliseconds, and opt.timeScale is 1000 here
+            int digits = 0;
             const char *dot = std::strchr(line.c_str(), '.');
             if (dot) {
-                int digits = 0;
                 while (std::isdigit(static_cast<unsigned char>(dot[1 + digits])))
                     ++digits;
-                maxDigits = std::max(maxDigits, digits);
             }
             if (opt.timecodes.size() && stamp <= opt.timecodes.back()) {
                 std::stringstream msg;
@@ -352,6 +691,7 @@ void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
                 throw std::runtime_error(msg.str());
             }
             opt.timecodes.push_back(stamp);
+            opt.resolutions.push_back(std::pow(10.0, -digits));
         }
     }
     if (!opt.timecodes.size())
@@ -360,12 +700,13 @@ void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
         double last = opt.timecodes[opt.timecodes.size()-1];
         double prev = opt.timecodes[opt.timecodes.size()-2];
         opt.timecodes.push_back(last * 2 - prev);
-        opt.lastExtrapolated = true;
+        // carries errors of both
+        size_t k = opt.resolutions.size();
+        opt.resolutions.push_back(opt.resolutions[k-1] * 2
+                                  + opt.resolutions[k-2]);
     }
-    // timecode v2 is in milliseconds, and opt.timeScale is 1000 here
-    opt.timecodeResolution = exponent ? 0 : std::pow(10.0, -maxDigits);
-    if (opt.optimizeTimecode)
-        averageTimecode(opt);
+    if (exponent)
+        opt.resolutions.clear();
 }
 
 #ifdef _WIN32
@@ -550,21 +891,16 @@ void execute(Option &opt)
                 for (auto it = vctsList.begin(); it != vctsList.end(); ++it) {
                     opt.timecodes.push_back(*it - off);
                 }
-                if (opt.optimizeTimecode)
-                    averageTimecode(opt);
             }
             else {
                 uint64_t off = editor.CTS(0);
                 opt.timeScale = opt.originalTimeScale;
                 for (size_t i = 0; i < editor.GetFrameCount() + 1; ++i)
                     opt.timecodes.push_back(editor.CTS(i) - off);
-                opt.timecodeResolution = 1;
-                if (opt.optimizeTimecode)
-                    averageTimecode(opt);
+                opt.resolutions.assign(opt.timecodes.size(), 1.0);
             }
-            if (opt.optimizeTimecode && convertToExactRanges(opt))
-                editor.SetFPS(&opt.ranges[0], opt.ranges.size(),
-                              opt.requestedTimeScale);
+            if (opt.optimizeTimecode && optimizeTimecode(opt, editor))
+                ;
             else {
                 rescaleTimecode(opt);
                 editor.SetTimeCodes(&opt.timecodes[0],
