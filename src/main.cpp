@@ -1,4 +1,6 @@
 #include <cstdio>
+#include <cstring>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -29,6 +31,14 @@ struct Option {
     int requestedTimeScale;
     int audioDelay;
     int audioTimeDelta;
+    /*
+     * Quantization step of timecodes[] (in units of timeScale), i.e. the
+     * precision the source timecodes were rounded to. 0 means unknown or
+     * not quantized (no interpolation is done).
+     */
+    double timecodeResolution;
+    /* the last entry of timecodes[] was extrapolated, not read from file */
+    bool lastExtrapolated;
     std::vector<FPSRange> ranges;
     std::vector<double> timecodes;
     std::vector<std::pair<size_t, double> > averages;
@@ -46,6 +56,8 @@ struct Option {
         timeScale = 1000;
         audioDelay = 0;
         audioTimeDelta = 0;
+        timecodeResolution = 0;
+        lastExtrapolated = false;
     }
     bool modified() {
         return compressDTS || audioDelay || ranges.size()
@@ -159,6 +171,122 @@ void averageTimecode(Option &opt)
         for (size_t j = 0; j < groups[i].size(); ++j)
             tc.push_back(tc.back() + opt.averages[i].second);
     }
+    // averaged values are no longer quantized
+    opt.timecodeResolution = 0;
+}
+
+/*
+ * Find the fraction p/q with the smallest denominator in [lo, hi],
+ * where 0 < lo <= hi.
+ */
+static bool simplestFraction(double lo, double hi, int64_t &p, int64_t &q,
+                             int depth = 0)
+{
+    double fl = std::floor(lo);
+    if (fl == lo || fl + 1 <= hi) {
+        p = static_cast<int64_t>(fl == lo ? fl : fl + 1);
+        q = 1;
+        return true;
+    }
+    if (depth > 32)
+        return false;
+    // lo, hi are in (fl, fl + 1). recurse on the reciprocals of the
+    // fractional parts: x = fl + 1 / y
+    int64_t p1, q1;
+    if (!simplestFraction(1.0 / (hi - fl), 1.0 / (lo - fl), p1, q1, depth + 1))
+        return false;
+    if (p1 > 1000000)
+        return false;
+    p = static_cast<int64_t>(fl) * p1 + q1;
+    q = p1;
+    return true;
+}
+
+/*
+ * Timecodes have been rescaled to a timescale finer than their original
+ * precision (e.g. integer milliseconds rescaled to 30000). Each entry only
+ * says that the true timestamp lies within +-halfWidth of it, so pick
+ * integer timestamps within those bounds that are as evenly spaced as
+ * possible.
+ *
+ * The sequence is divided greedily into segments. In each segment,
+ * timestamps lie on a straight line from the segment's first point, and the
+ * segment is extended as long as such a line exists. The slope (frame
+ * duration) is an integer if possible, otherwise the simplest fraction.
+ * Every result stays within the bounds of the corresponding input.
+ */
+void interpolateTimecode(Option &opt, double halfWidth)
+{
+    std::vector<double> &tc = opt.timecodes;
+    size_t n = tc.size();
+    if (n < 2) return;
+
+    const double eps = 1e-4;
+    std::vector<int64_t> lo(n), hi(n), out(n);
+    for (size_t i = 0; i < n; ++i) {
+        // extrapolated entry carries error of two more source timecodes
+        double h = (opt.lastExtrapolated && i == n - 1)
+                 ? halfWidth * 3 : halfWidth;
+        lo[i] = static_cast<int64_t>(std::ceil(tc[i] - h - eps));
+        hi[i] = static_cast<int64_t>(std::floor(tc[i] + h + eps));
+    }
+    out[0] = std::min(std::max(static_cast<int64_t>(std::floor(tc[0] + 0.5)),
+                               lo[0]), hi[0]);
+
+    size_t start = 0, segments = 0;
+    double bmin = 0, bmax = 0;
+
+    // fill out[start+1 .. end] from out[start] with slope in [bmin, bmax]
+    auto flush = [&](size_t end) {
+        if (end <= start) return;
+        int64_t p, q;
+        bool exact = true;
+        double ilo = std::ceil(bmin), ihi = std::floor(bmax);
+        if (ilo <= ihi) {
+            double mid = std::floor((bmin + bmax) / 2 + 0.5);
+            p = static_cast<int64_t>(std::min(std::max(mid, ilo), ihi));
+            q = 1;
+        } else {
+            exact = simplestFraction(bmin, bmax, p, q);
+        }
+        double slope = (bmin + bmax) / 2;
+        for (size_t k = start + 1; k <= end; ++k) {
+            int64_t d = static_cast<int64_t>(k - start);
+            int64_t v = exact
+                ? out[start] + (2 * p * d + q) / (2 * q)
+                : out[start] + static_cast<int64_t>(std::floor(slope * d + 0.5));
+            v = std::min(std::max(v, lo[k]), hi[k]);
+            out[k] = std::max(v, out[k - 1] + 1);
+        }
+        ++segments;
+    };
+
+    for (size_t k = 1; k < n; ++k) {
+        if (k == start + 1) {
+            bmin = std::max(1.0, double(lo[k] - out[start]));
+            bmax = double(hi[k] - out[start]);
+            continue;
+        }
+        double d = double(k - start);
+        double nmin = std::max(bmin, (lo[k] - out[start]) / d);
+        double nmax = std::min(bmax, (hi[k] - out[start]) / d);
+        if (nmin > nmax) {
+            // no straight line fits; start a new segment at k - 1
+            flush(k - 1);
+            start = k - 1;
+            bmin = std::max(1.0, double(lo[k] - out[start]));
+            bmax = double(hi[k] - out[start]);
+        } else {
+            bmin = nmin;
+            bmax = nmax;
+        }
+    }
+    flush(n - 1);
+
+    for (size_t i = 0; i < n; ++i)
+        tc[i] = static_cast<double>(out[i]);
+    std::fprintf(stderr, "Interpolated timecodes: %d segment%s\n",
+                 int(segments), segments == 1 ? "" : "s");
 }
 
 void rescaleTimecode(Option &opt)
@@ -189,20 +317,35 @@ void rescaleTimecode(Option &opt)
     for (size_t i = 0; i < n; ++i)
        opt.timecodes[i] *= scale;
     opt.timeScale *= scale;
+
+    // source precision is coarser than one tick of the new timescale
+    double halfWidth = opt.timecodeResolution * scale / 2;
+    if (halfWidth > 0.5 + 1e-9)
+        interpolateTimecode(opt, halfWidth);
 }
 
 void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
 {
     std::string line;
-    bool is_float = false;
+    int maxDigits = 0;
+    bool exponent = false;
     size_t nline = 0;
     while (opt.timecodes.size() < count && std::getline(is, line)) {
         ++nline;
         if (line.size() && line[0] == '#')
             continue;
         double stamp;
-        if (std::strchr(line.c_str(), '.')) is_float = true;
         if (std::sscanf(line.c_str(), "%lf", &stamp) == 1) {
+            // count fractional digits to know the precision of the file
+            if (std::strpbrk(line.c_str(), "eE"))
+                exponent = true;
+            const char *dot = std::strchr(line.c_str(), '.');
+            if (dot) {
+                int digits = 0;
+                while (std::isdigit(static_cast<unsigned char>(dot[1 + digits])))
+                    ++digits;
+                maxDigits = std::max(maxDigits, digits);
+            }
             if (opt.timecodes.size() && stamp <= opt.timecodes.back()) {
                 std::stringstream msg;
                 msg << "Timecode is not monotone increasing! at line " << nline;
@@ -217,7 +360,10 @@ void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
         double last = opt.timecodes[opt.timecodes.size()-1];
         double prev = opt.timecodes[opt.timecodes.size()-2];
         opt.timecodes.push_back(last * 2 - prev);
+        opt.lastExtrapolated = true;
     }
+    // timecode v2 is in milliseconds, and opt.timeScale is 1000 here
+    opt.timecodeResolution = exponent ? 0 : std::pow(10.0, -maxDigits);
     if (opt.optimizeTimecode)
         averageTimecode(opt);
 }
@@ -412,6 +558,7 @@ void execute(Option &opt)
                 opt.timeScale = opt.originalTimeScale;
                 for (size_t i = 0; i < editor.GetFrameCount() + 1; ++i)
                     opt.timecodes.push_back(editor.CTS(i) - off);
+                opt.timecodeResolution = 1;
                 if (opt.optimizeTimecode)
                     averageTimecode(opt);
             }
