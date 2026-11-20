@@ -4,12 +4,6 @@ Files under mp4v2:
 These are part of mp4v2 (http://code.google.com/p/mp4v2/),
 svn-r504
 
-utf8_codecvt_facet.[ch]pp:
-These are part of Boost (http://www.boost.org/),
-version 1.45.0
-(slightly modified with
- BOOST_UTF8_{BEGIN,END}_NAMESPACE, BOOST_UTF8_DECL)
-
 getopt.[ch]:
 These are from FreeBSD CVS repositry
 (http://www.freebsd.org/cgi/cvsweb.cgi/),

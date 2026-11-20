@@ -1,45 +1,33 @@
+#ifdef _WIN32
+#include <windows.h>
+#include <stdexcept>
 #include "strcnv.h"
 
-std::wstring &m2w(std::wstring &dst, const char *src, size_t srclen,
-        const std::codecvt<wchar_t, char, std::mbstate_t> &cvt)
+std::wstring m2w(const std::string &src)
 {
-    typedef std::codecvt<wchar_t, char, std::mbstate_t> cvt_t;
-    wchar_t buffer[0x100];
-    std::mbstate_t state = { 0 };
-    const char *pend = src + srclen, *pnext = src;
-    wchar_t *pwbegin = buffer,
-            *pwend = buffer + sizeof(buffer)/sizeof(buffer[0]),
-            *pwnext = pwbegin;
-    dst.clear();
-    while (src < pend) {
-        if (cvt.in(state, src, pend, pnext,
-                    pwbegin, pwend, pwnext) == cvt_t::error)
-            throw std::runtime_error("conversion failed");
-        dst.append(pwbegin, pwnext - pwbegin);
-        pwnext = pwbegin;
-        src = pnext;
-    }
+    if (src.empty())
+        return std::wstring();
+    int len = MultiByteToWideChar(CP_UTF8, 0, src.data(),
+                                  static_cast<int>(src.size()), 0, 0);
+    if (len <= 0)
+        throw std::runtime_error("UTF-8 to UTF-16 conversion failed");
+    std::wstring dst(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, src.data(),
+                        static_cast<int>(src.size()), &dst[0], len);
     return dst;
 }
 
-std::string &w2m(std::string &dst, const wchar_t *src, size_t srclen,
-               const std::codecvt<wchar_t, char, std::mbstate_t> &cvt)
+std::string w2m(const std::wstring &src)
 {
-    typedef std::codecvt<wchar_t, char, std::mbstate_t> cvt_t;
-    char buffer[0x100];
-    std::mbstate_t state = { 0 };
-    const wchar_t *pwend = src + srclen, *pwnext = src;
-    char *pbegin = buffer,
-         *pend = buffer + sizeof(buffer),
-         *pnext = pbegin;
-    dst.clear();
-    while (src < pwend) {
-        if (cvt.out(state, src, pwend, pwnext,
-                    pbegin, pend, pnext) == cvt_t::error)
-            throw std::runtime_error("conversion failed");
-        dst.append(pbegin, pnext - pbegin);
-        pnext = pbegin;
-        src = pwnext;
-    }
+    if (src.empty())
+        return std::string();
+    int len = WideCharToMultiByte(CP_UTF8, 0, src.data(),
+                                  static_cast<int>(src.size()), 0, 0, 0, 0);
+    if (len <= 0)
+        throw std::runtime_error("UTF-16 to UTF-8 conversion failed");
+    std::string dst(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, src.data(),
+                        static_cast<int>(src.size()), &dst[0], len, 0, 0);
     return dst;
 }
+#endif

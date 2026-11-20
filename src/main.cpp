@@ -9,7 +9,6 @@
 #include <algorithm>
 #if defined(_WIN32)
 #include <windows.h>
-#include "utf8_codecvt_facet.hpp"
 #include "strcnv.h"
 #endif
 #ifdef _MSC_VER
@@ -760,7 +759,7 @@ void parseTimecodeV2(Option &opt, std::istream &is, size_t count)
 #ifdef _WIN32
 void loadTimecodeV2(Option &option, size_t count)
 {
-    std::wstring wfname = m2w(option.timecodeFile, utf8_codecvt_facet());
+    std::wstring wfname = m2w(option.timecodeFile);
 
     HANDLE fh = CreateFileW(wfname.c_str(), GENERIC_READ,
         FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
@@ -790,8 +789,7 @@ void loadTimecodeV2(Option &option, size_t count)
 void printTimeCodes(const Option &opt, TrackEditor &track)
 {
 #ifdef _WIN32
-    utf8_codecvt_facet u8codec;
-    std::wstring wname = m2w(opt.timecodeFile, utf8_codecvt_facet());
+    std::wstring wname = m2w(opt.timecodeFile);
     FILE *fp = std::strcmp(opt.timecodeFile, "-")
                ? _wfopen(wname.c_str(), L"w")
                : stdout;
@@ -1100,11 +1098,10 @@ int main1(int argc, char **argv)
 #if defined(_WIN32)
 int wmain1(int argc, wchar_t **argv)
 {
-    utf8_codecvt_facet codec;
     std::vector<std::string> args;
     std::vector<char*> cargs;
     for (int i = 0; i < argc; ++i)
-        args.push_back(w2m(argv[i], codec));
+        args.push_back(w2m(argv[i]));
     for (std::vector<std::string>::const_iterator ii = args.begin();
         ii != args.end(); ++ii)
         cargs.push_back(const_cast<char*>(ii->c_str()));

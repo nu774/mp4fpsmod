@@ -10,7 +10,6 @@ mp4fpsmod_SOURCES = \
     src/mp4trackx.cpp          \
     src/mp4v2wrapper.cpp       \
     src/strcnv.cpp             \
-    src/utf8_codecvt_facet.cpp \
     src/version.cpp
 
 dist_man_MANS = man/mp4fpsmod.1

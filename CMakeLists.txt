@@ -36,7 +36,6 @@ add_executable(mp4fpsmod
     src/mp4trackx.cpp
     src/mp4v2wrapper.cpp
     src/strcnv.cpp
-    src/utf8_codecvt_facet.cpp
     src/version.cpp)
 
 # main.cpp uses the bundled getopt.h whenever _MSC_VER is defined. That covers

@@ -13,9 +13,6 @@
     <ClCompile Include="..\..\src\strcnv.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\src\utf8_codecvt_facet.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\src\getopt.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -27,9 +24,6 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\src\utf8_codecvt_facet.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="..\..\src\mp4trackx.h">
       <Filter>Header Files</Filter>
     </ClInclude>

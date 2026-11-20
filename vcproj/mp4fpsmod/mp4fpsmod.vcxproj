@@ -82,7 +82,6 @@
     <ClCompile Include="..\..\src\mp4trackx.cpp" />
     <ClCompile Include="..\..\src\mp4v2wrapper.cpp" />
     <ClCompile Include="..\..\src\strcnv.cpp" />
-    <ClCompile Include="..\..\src\utf8_codecvt_facet.cpp" />
     <ClCompile Include="..\..\src\main.cpp" />
     <ClCompile Include="..\..\src\version.cpp" />
   </ItemGroup>
@@ -92,7 +91,6 @@
     <ClInclude Include="..\..\src\mp4trackx.h" />
     <ClInclude Include="..\..\src\mp4v2wrapper.h" />
     <ClInclude Include="..\..\src\strcnv.h" />
-    <ClInclude Include="..\..\src\utf8_codecvt_facet.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\mp4v2\mp4v2.vcxproj">
