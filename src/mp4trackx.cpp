@@ -1,6 +1,5 @@
 #include <vector>
 #include <algorithm>
-#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include "mp4trackx.h"
@@ -288,9 +287,8 @@ void TrackEditor::OffsetCTS(int64_t off)
 
 void TrackEditor::AdjustTimeCodes()
 {
-    std::binder1st<std::mem_fun1_t<uint64_t&, TrackEditor, size_t> >
-        ctsf = std::bind1st(std::mem_fun(&TrackEditor::CTS), this),
-        dtsf = std::bind1st(std::mem_fun(&TrackEditor::DTS), this);
+    auto ctsf = [this](size_t n) -> uint64_t& { return CTS(n); };
+    auto dtsf = [this](size_t n) -> uint64_t& { return DTS(n); };
 
     if (m_compressDTS && m_audioDelay < 0) {
         if (m_audioDelay < 0) {
