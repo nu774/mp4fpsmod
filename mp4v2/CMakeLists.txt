@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.0)
+cmake_minimum_required(VERSION 3.15)
 
 project(MP4v2 VERSION 2.1.2)
 
@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD 11)
 
 option(BUILD_SHARED "Build libmp4v2 as a shared library" ON)
 option(BUILD_UTILS "Build MP4v2 auxiliary tools" ON)
+option(MP4V2_INSTALL "Generate install rules for MP4v2" ON)
 
 #
 # Generate include/mp4v2/project.h and libplatform/config.h
@@ -106,7 +107,7 @@ endif()
 # Define MP4v2 source files
 #
 set(MP4V2_PUBLIC_HEADERS
-        ${CMAKE_BINARY_DIR}/include/mp4v2/project.h
+        ${CMAKE_CURRENT_BINARY_DIR}/include/mp4v2/project.h
         include/mp4v2/chapter.h
         include/mp4v2/file.h
         include/mp4v2/file_prop.h
@@ -122,7 +123,7 @@ set(MP4V2_PUBLIC_HEADERS
         include/mp4v2/track_prop.h)
 
 set(MP4V2_PRIVATE_HEADERS
-        ${CMAKE_BINARY_DIR}/libplatform/config.h
+        ${CMAKE_CURRENT_BINARY_DIR}/libplatform/config.h
         libplatform/io/File.h
         libplatform/io/FileSystem.h
         libplatform/number/random.h
@@ -369,29 +370,30 @@ endif()
 #
 include(GNUInstallDirs)
 
-install(FILES ${MP4V2_PUBLIC_HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/mp4v2")
+if(MP4V2_INSTALL)
+    install(FILES ${MP4V2_PUBLIC_HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/mp4v2")
 
-if(BUILD_SHARED)
-    if(WIN32)
-        install(TARGETS mp4v2 RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    if(BUILD_SHARED)
+        if(WIN32)
+            install(TARGETS mp4v2 RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        else()
+            install(TARGETS mp4v2 LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        endif()
     else()
-        install(TARGETS mp4v2 LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        install(TARGETS mp4v2 ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
     endif()
-else()
-    install(TARGETS mp4v2 ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mp4v2.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+
+    if(BUILD_UTILS)
+        install(TARGETS mp4art
+                        mp4chaps
+                        mp4extract
+                        mp4file
+                        mp4info
+                        mp4subtitle
+                        mp4tags
+                        mp4track
+                        mp4trackdump RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
 endif()
-
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mp4v2.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
-
-if(BUILD_UTILS)
-    install(TARGETS mp4art
-                    mp4chaps
-                    mp4extract
-                    mp4file
-                    mp4info
-                    mp4subtitle
-                    mp4tags
-                    mp4track
-                    mp4trackdump RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-endif()
-
